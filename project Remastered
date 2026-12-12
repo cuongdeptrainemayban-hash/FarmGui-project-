@@ -1,0 +1,721 @@
+-- FarmGui | By sigmacaubeskibidi (Đã hoàn thiện & sửa lỗi)
+-- Loại: LocalScript
+-- Đặt ở: StarterPlayer > StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local TeleportService = game:GetService("TeleportService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+------------------------------------------------------------------
+-- CẤU HÌNH: đổi mục tiêu ở đây, không cần sửa code bên dưới
+------------------------------------------------------------------
+local MONKEY = {
+	label = "Monkey",          -- tên hiện trên nút "farm ..."
+	keywords = { "monkey" },   -- tên chứa 1 trong các từ này là mục tiêu (không phân biệt hoa thường)
+	exclude = {},              -- tên chứa từ này thì bỏ qua, vd { "dead", "boss" }
+	exact = false,             -- true: tên phải đúng từng chữ (phân biệt hoa thường) | false: chỉ cần chứa từ khoá
+	distance = 4,              -- đứng cách mục tiêu bao nhiêu stud
+	clickDelay = 0.1,          -- thời gian giữa 2 lần click
+	aimCamera = true,          -- xoay camera nhìn vào mục tiêu
+}
+
+local CHEST = {
+	keywords = { "chest" },
+	exclude = {},
+	exact = false,
+	offset = 3,                -- tele lên cao hơn chest bao nhiêu stud
+	timeout = 3,               -- đứng ở chest tối đa bao nhiêu giây nếu nó không biến mất/tắt
+	hopGrace = 4,              -- hết chest liên tục bao nhiêu giây thì đổi server
+
+	-- chest "còn" khi: còn trong workspace, đang hiện (không trong suốt), prompt (nếu có) còn bật
+	requireVisible = true,     -- false nếu part chest của bạn vốn trong suốt (hitbox)
+	hiddenTransparency = 0.95, -- Transparency từ mức này trở lên coi là đã ẩn
+	checkPrompt = true,
+
+	-- muốn tự quyết thế nào là "chest còn" thì gán hàm vào đây, trả về true/false.
+	-- vd: isAvailable = function(part) return part.Transparency < 0.5 and part.CanTouch end
+	isAvailable = nil,
+}
+
+local DEFAULT_TARGET = {
+	keywords = table.clone(MONKEY.keywords),
+	exact = MONKEY.exact,
+	label = MONKEY.label,
+}
+local TAPS_TO_CLOSE = 5        -- bấm bao nhiêu lần vào vòng tròn thì xoá gui
+
+------------------------------------------------------------------
+
+local RED = Color3.fromRGB(255, 0, 0)
+local BLACK = Color3.fromRGB(0, 0, 0)
+local WHITE = Color3.fromRGB(255, 255, 255)
+local GREEN = Color3.fromRGB(140, 255, 140)
+
+-- chạy lại script thì xoá gui cũ
+local old = playerGui:FindFirstChild("FarmGui")
+if old then old:Destroy() end
+
+local conns = {}
+
+local function new(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do
+		obj[k] = v
+	end
+	obj.Parent = parent
+	return obj
+end
+
+------------------------------------------------------------------
+-- GUI
+------------------------------------------------------------------
+local gui = new("ScreenGui", {
+	Name = "FarmGui",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 100,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+-- vòng tròn chính (tâm ở giữa vòng tròn)
+local circle = new("TextButton", {
+	Name = "Circle",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0, 70, 0.5, 0),
+	Size = UDim2.fromOffset(84, 84),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	Text = "",
+	AutoButtonColor = false,
+	ZIndex = 2,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, circle)
+new("UIStroke", { Color = BLACK, Thickness = 1.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, circle)
+
+local ring = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(68, 68),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, circle)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, ring)
+new("UIStroke", { Color = BLACK, Thickness = 4.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, ring)
+
+-- chữ "C" ở giữa: vòng tròn có khung che nửa phải để tạo nét mở giống chữ C
+local arcClip = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(36, 36),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, circle)
+
+local arcCircle = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(30, 30),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 2,
+}, arcClip)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, arcCircle)
+new("UIStroke", { Color = BLACK, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, arcCircle)
+
+-- che phần bên phải của vòng nhỏ để hở chữ C rõ ràng
+new("Frame", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, 0, 0.5, 0),
+	Size = UDim2.new(0.5, 0, 1, 2),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	ZIndex = 3,
+}, arcClip)
+
+-- bảng chính
+local panel = new("Frame", {
+	Name = "Panel",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(340, 204),
+	BackgroundColor3 = BLACK,
+	BorderSizePixel = 0,
+	Active = true,
+	Visible = false,
+	ZIndex = 1,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 4) }, panel)
+
+local inner = new("Frame", {
+	Position = UDim2.fromOffset(8, 14),
+	Size = UDim2.new(1, -17, 1, -21),
+	BackgroundColor3 = RED,
+	BorderSizePixel = 0,
+	Active = true,
+	ZIndex = 1,
+}, panel)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, inner)
+
+local function makeButton(text, y)
+	local b = new("TextButton", {
+		Position = UDim2.fromOffset(9, y),
+		Size = UDim2.fromOffset(96, 30),
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		Text = text,
+		TextColor3 = BLACK,
+		TextSize = 16,
+		Font = Enum.Font.Roboto,
+		AutoButtonColor = false,
+		ZIndex = 2,
+	}, inner)
+	b.TextScaled = true
+	new("UITextSizeConstraint", { MaxTextSize = 16, MinTextSize = 8 }, b)
+	new("UICorner", { CornerRadius = UDim.new(0, 3) }, b)
+	return b
+end
+
+local chestBtn = makeButton("farm chest", 7)
+local monkeyBtn = makeButton("farm " .. MONKEY.label, 45)
+
+-- ô đổi mục tiêu farm quái (phải nhập đúng tên)
+local targetBox = new("TextBox", {
+	Position = UDim2.fromOffset(9, 83),
+	Size = UDim2.fromOffset(150, 28),
+	BackgroundColor3 = WHITE,
+	BorderSizePixel = 0,
+	Text = "",
+	PlaceholderText = "đổi tên quái...",
+	PlaceholderColor3 = Color3.fromRGB(120, 120, 120),
+	TextColor3 = BLACK,
+	TextSize = 15,
+	Font = Enum.Font.Roboto,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ClearTextOnFocus = false,
+	ClipsDescendants = true,
+	ZIndex = 2,
+}, inner)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, targetBox)
+new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, targetBox)
+
+-- số chest còn lại (chỉ hiện khi bật farm chest)
+local chestInfo = new("TextLabel", {
+	Position = UDim2.fromOffset(113, 7),
+	Size = UDim2.new(1, -120, 0, 30),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = BLACK,
+	TextStrokeColor3 = WHITE,
+	TextStrokeTransparency = 0.5,
+	TextSize = 16,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.Roboto,
+	Visible = false,
+	ZIndex = 2,
+}, inner)
+
+new("TextLabel", {
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -6, 1, -3),
+	Size = UDim2.fromOffset(180, 18),
+	BackgroundTransparency = 1,
+	Text = "By sigmacaubeskibidi",
+	TextColor3 = BLACK,
+	TextStrokeColor3 = WHITE,
+	TextStrokeTransparency = 0.5,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Font = Enum.Font.Roboto,
+	ZIndex = 2,
+}, inner)
+
+-- nút X bên phải
+local closeBtn = new("TextButton", {
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, 1, 0, -14),
+	Size = UDim2.fromOffset(60, 41),
+	BackgroundColor3 = Color3.fromRGB(85, 85, 85),
+	BorderSizePixel = 0,
+	Text = "",
+	AutoButtonColor = false,
+	ZIndex = 3,
+}, panel)
+new("UICorner", { CornerRadius = UDim.new(0, 3) }, closeBtn)
+for _, rot in ipairs({ 35, -35 }) do
+	new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(36, 2),
+		Rotation = rot,
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, closeBtn)
+end
+
+------------------------------------------------------------------
+-- Kéo thả
+------------------------------------------------------------------
+local function makeDraggable(target, handle, onTap)
+	local dragging, dragInput, startPos, startUI, moved = false
+
+	handle.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		if dragging then return end
+		dragging = true
+		moved = false
+		dragInput = input
+		startPos = input.Position
+		startUI = target.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End and dragging and dragInput == input then
+				dragging = false
+				if not moved and onTap then onTap() end
+			end
+		end)
+	end)
+
+	table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input ~= dragInput and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+		local delta = input.Position - startPos
+		if delta.Magnitude > 6 then moved = true end
+		if moved then
+			target.Position = UDim2.new(
+				startUI.X.Scale, startUI.X.Offset + delta.X,
+				startUI.Y.Scale, startUI.Y.Offset + delta.Y
+			)
+		end
+	end))
+end
+
+------------------------------------------------------------------
+-- Logic chung
+------------------------------------------------------------------
+local mode = nil -- nil / "monkey" / "chest"
+local runId = 0
+local cleanups = {}
+
+local function onStop(fn)
+	table.insert(cleanups, fn)
+end
+
+local function stopMode()
+	for _, fn in ipairs(cleanups) do
+		pcall(fn)
+	end
+	table.clear(cleanups)
+end
+
+local function keepConn(conn)
+	onStop(function() conn:Disconnect() end)
+end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart"), char
+end
+
+local function matches(name, cfg)
+	local lower = string.lower(name)
+	for _, ex in ipairs(cfg.exclude) do
+		if string.find(lower, string.lower(ex), 1, true) then return false end
+	end
+	for _, kw in ipairs(cfg.keywords) do
+		if cfg.exact then
+			if name == kw then return true end
+		elseif string.find(lower, string.lower(kw), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function track(class, cfg, onRemoved)
+	local set = {}
+	local function consider(v)
+		if v:IsA(class) and matches(v.Name, cfg) then set[v] = true end
+	end
+	for _, v in ipairs(workspace:GetDescendants()) do
+		consider(v)
+	end
+	keepConn(workspace.DescendantAdded:Connect(consider))
+	keepConn(workspace.DescendantRemoving:Connect(function(v)
+		if set[v] then
+			set[v] = nil
+			if onRemoved then onRemoved(v) end
+		end
+	end))
+	return set
+end
+
+-- không thể chạm: tắt CanCollide + CanTouch toàn bộ người chơi
+-- (riêng Tool giữ CanTouch để vũ khí vẫn kích hoạt Touched)
+local function startNoclip()
+	local savedTouch = {}
+	local conn = RunService.Stepped:Connect(function()
+		local char = player.Character
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+				if not part:FindFirstAncestorOfClass("Tool") then
+					if savedTouch[part] == nil then savedTouch[part] = part.CanTouch end
+					part.CanTouch = false
+				end
+			end
+		end
+	end)
+	onStop(function()
+		conn:Disconnect()
+		for part, was in pairs(savedTouch) do
+			if part.Parent then part.CanTouch = was end
+		end
+	end)
+end
+
+local function click(pos)
+	local char = player.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if tool then
+		pcall(function() tool:Activate() end)
+	end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton1(pos or Vector2.new(0, 0))
+	end)
+end
+
+------------------------------------------------------------------
+-- Farm monkey
+------------------------------------------------------------------
+local function isAlive(model)
+	if not model or not model.Parent then return false end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then return hum.Health > 0 end
+	return true
+end
+
+local function targetPart(model)
+	return model:FindFirstChild("HumanoidRootPart")
+		or model.PrimaryPart
+		or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function startMonkey(id)
+	startNoclip()
+
+	local monkeySet = track("Model", MONKEY)
+	local cam = workspace.CurrentCamera
+	local oldCamType = cam and cam.CameraType or Enum.CameraType.Custom
+	local target, since
+	local skip = {}
+	local lastScan = 0
+	local clickPos = nil
+
+	local function pickTarget(root)
+		local best, bestDist
+		for m in pairs(monkeySet) do
+			if not skip[m] and m ~= player.Character and not Players:GetPlayerFromCharacter(m) and isAlive(m) then
+				local p = targetPart(m)
+				if p then
+					local d = (p.Position - root.Position).Magnitude
+					if not bestDist or d < bestDist then
+						best, bestDist = m, d
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local conn = RunService.Heartbeat:Connect(function()
+		if runId ~= id then return end
+		cam = workspace.CurrentCamera
+		local root = getRoot()
+		if not root then return end
+
+		if target and not isAlive(target) then
+			target = nil
+			lastScan = 0
+		end
+		if target and not target:FindFirstChildOfClass("Humanoid") and os.clock() - since > 8 then
+			skip[target] = true
+			target = nil
+		end
+		if not target and os.clock() - lastScan >= 0.2 then
+			lastScan = os.clock()
+			target = pickTarget(root)
+			since = os.clock()
+		end
+		if not target then
+			clickPos = nil
+			return
+		end
+
+		local p = targetPart(target)
+		if not p then
+			target = nil
+			return
+		end
+
+		local mpos = p.Position
+		local away = Vector3.new(root.Position.X - mpos.X, 0, root.Position.Z - mpos.Z)
+		if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
+		local pos = mpos + away.Unit * MONKEY.distance
+
+		root.CFrame = CFrame.lookAt(pos, Vector3.new(mpos.X, pos.Y, mpos.Z))
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+
+		if MONKEY.aimCamera and cam then
+			cam.CameraType = Enum.CameraType.Scriptable
+			cam.CFrame = CFrame.lookAt(pos + away.Unit * 8 + Vector3.new(0, 4, 0), mpos)
+			local vp = cam:WorldToViewportPoint(mpos)
+			clickPos = Vector2.new(vp.X, vp.Y)
+		end
+	end)
+
+	onStop(function()
+		conn:Disconnect()
+		if MONKEY.aimCamera and workspace.CurrentCamera then
+			workspace.CurrentCamera.CameraType = (oldCamType == Enum.CameraType.Scriptable) and Enum.CameraType.Custom or oldCamType
+		end
+	end)
+
+	task.spawn(function()
+		while runId == id and gui.Parent do
+			if target then click(clickPos) end
+			task.wait(MONKEY.clickDelay)
+		end
+	end)
+end
+
+------------------------------------------------------------------
+-- Farm chest
+------------------------------------------------------------------
+local function chestAvailable(chest)
+	if not chest or not chest.Parent or not chest:IsDescendantOf(workspace) then return false end
+
+	if CHEST.isAvailable then
+		local ok, res = pcall(CHEST.isAvailable, chest)
+		return ok and res == true
+	end
+
+	if CHEST.requireVisible and chest.Transparency >= CHEST.hiddenTransparency then
+		return false
+	end
+	if CHEST.checkPrompt then
+		local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if prompt and not prompt.Enabled then return false end
+	end
+	return true
+end
+
+local function hopServer()
+	chestInfo.Text = "Hết chest, đổi server..."
+	local ok = pcall(function()
+		TeleportService:Teleport(game.PlaceId, player, { farmGui = "chest" })
+	end)
+	if not ok then
+		chestInfo.Text = "Không đổi server được"
+	end
+end
+
+local function startChest(id)
+	startNoclip()
+
+	local done = {}
+	local seenGone = {}
+
+	local chestSet = track("BasePart", CHEST, function(v)
+		done[v] = nil
+		seenGone[v] = nil
+	end)
+
+	chestInfo.Visible = true
+	chestInfo.Text = "Chest còn lại: ..."
+	onStop(function() chestInfo.Visible = false end)
+
+	local function collect(chest)
+		local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local holding = false
+		local t0 = os.clock()
+		while runId == id and os.clock() - t0 < CHEST.timeout do
+			local root = getRoot()
+			if not root or not chestAvailable(chest) then break end
+
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.CFrame = chest.CFrame + Vector3.new(0, CHEST.offset, 0)
+
+			if prompt and prompt.Enabled and not holding then
+				holding = true
+				task.spawn(function()
+					pcall(function()
+						prompt:InputHoldBegin()
+						task.wait(math.max(prompt.HoldDuration, 0) + 0.05)
+						prompt:InputHoldEnd()
+					end)
+				end)
+			end
+			task.wait(0.05)
+		end
+		done[chest] = true
+	end
+
+	task.spawn(function()
+		local zeroSince = nil
+		while runId == id and gui.Parent do
+			local root, char = getRoot()
+
+			for chest in pairs(done) do
+				if not chestAvailable(chest) then
+					seenGone[chest] = true
+				elseif seenGone[chest] then
+					done[chest] = nil
+					seenGone[chest] = nil
+				end
+			end
+
+			local best, bestDist, count = nil, nil, 0
+			for chest in pairs(chestSet) do
+				if not done[chest] and chestAvailable(chest) and not (char and chest:IsDescendantOf(char)) then
+					count += 1
+					if root then
+						local d = (chest.Position - root.Position).Magnitude
+						if not bestDist or d < bestDist then
+							best, bestDist = chest, d
+						end
+					end
+				end
+			end
+			chestInfo.Text = "Chest còn lại: " .. count
+
+			if best then
+				zeroSince = nil
+				collect(best)
+			elseif count == 0 and root then
+				zeroSince = zeroSince or os.clock()
+				if os.clock() - zeroSince >= CHEST.hopGrace then
+					zeroSince = nil
+					hopServer()
+					task.wait(8)
+				else
+					task.wait(0.25)
+				end
+			else
+				task.wait(0.25)
+			end
+		end
+	end)
+end
+
+------------------------------------------------------------------
+-- Nút bấm & điều khiển GUI
+------------------------------------------------------------------
+local function setMode(name)
+	if mode == name then name = nil end
+	stopMode()
+	mode = name
+	runId += 1
+	local id = runId
+
+	monkeyBtn.BackgroundColor3 = (mode == "monkey") and GREEN or WHITE
+	chestBtn.BackgroundColor3 = (mode == "chest") and GREEN or WHITE
+
+	if mode == "monkey" then
+		startMonkey(id)
+	elseif mode == "chest" then
+		startChest(id)
+	end
+end
+
+local tapCount = 0
+local lastTap = 0
+
+makeDraggable(circle, circle, function()
+	local now = os.clock()
+	if now - lastTap > 1.2 then
+		tapCount = 0
+	end
+	lastTap = now
+	tapCount += 1
+
+	if tapCount >= TAPS_TO_CLOSE then
+		stopMode()
+		for _, c in ipairs(conns) do
+			pcall(function() c:Disconnect() end)
+		end
+		table.clear(conns)
+		gui:Destroy()
+		return
+	end
+
+	panel.Visible = not panel.Visible
+end)
+
+makeDraggable(panel, inner)
+
+monkeyBtn.Activated:Connect(function() setMode("monkey") end)
+chestBtn.Activated:Connect(function() setMode("chest") end)
+closeBtn.Activated:Connect(function() panel.Visible = false end)
+
+-- đổi mục tiêu farm quái: phải nhập đúng tên và quái đó đang có trong map
+local currentTarget = ""
+
+local function monsterExists(name)
+	for _, v in ipairs(workspace:GetDescendants()) do
+		if v:IsA("Model") and v.Name == name then
+			return true
+		end
+	end
+	return false
+end
+
+local function flashBox(color)
+	targetBox.BackgroundColor3 = color
+	task.delay(0.8, function()
+		if targetBox.Parent then targetBox.BackgroundColor3 = WHITE end
+	end)
+end
+
+targetBox.FocusLost:Connect(function()
+	local name = string.match(targetBox.Text, "^%s*(.-)%s*$")
+	if name == currentTarget then
+		targetBox.Text = currentTarget
+		return
+	end
+
+	if name == "" then
+		MONKEY.keywords = table.clone(DEFAULT_TARGET.keywords)
+		MONKEY.exact = DEFAULT_TARGET.exact
+		MONKEY.label = DEFAULT_TARGET.label
+	elseif monsterExists(name) then
+		MONKEY.keywords = { name }
+		MONKEY.exact = true
+		MONKEY.label = name
+	else
+		targetBox.Text = currentTarget
+		flashBox(Color3.fromRGB(255, 150, 150))
+		return
+	end
+
+	currentTarget = name
+	targetBox.Text = name
+	monkeyBtn.Text = "farm " .. MONKEY.label
+	flashBox(GREEN)
+
+	if mode == "monkey" then
+		stopMode()
+		runId += 1
+		startMonkey(runId)
+	end
+end)
